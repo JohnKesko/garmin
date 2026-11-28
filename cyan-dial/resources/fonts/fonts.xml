@@ -1,0 +1,4 @@
+<fonts>
+    <font id="TimeFont" filename="time.fnt" antialias="true"/>
+    <font id="SmallFont" filename="small.fnt" antialias="true"/>
+</fonts>
