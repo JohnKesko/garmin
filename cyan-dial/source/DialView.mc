@@ -55,8 +55,7 @@ class DialView extends WatchUi.WatchFace {
             return;
         }
 
-        drawDate(dc);
-        drawWeather(dc);
+        drawDateAndWeather(dc);
         drawHeartRate(dc);
         drawText(dc, 195, 192, timeFont, getTimeText(), CYAN);
         drawBattery(dc);
@@ -99,21 +98,24 @@ class DialView extends WatchUi.WatchFace {
 
     // ---------- Date ----------
 
-    function drawDate(dc) {
-        drawText(dc, 195, 38, smallFont, getDateText(), WHITE);
-    }
-
-    // For example "28 Nov"
+    // For example "Tue 8 Dec"
     function getDateText() {
+        var weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var today = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
+        var weekdayNumber = today.day_of_week as Number;   // 1 = Sunday
         var monthNumber = today.month as Number;
-        return today.day.format("%d") + " " + months[monthNumber - 1];
+        return weekdays[weekdayNumber - 1] + " " + today.day.format("%d") + " " + months[monthNumber - 1];
     }
 
-    // ---------- Weather ----------
+    // ---------- Date and weather on one line ----------
+    // Looks like:  Tue 8 Dec  |  (cloud) 12°
 
-    function drawWeather(dc) {
+    function drawDateAndWeather(dc) {
+        var y = 85;
+        var gap = 14;         // space on each side of the divider line
+        var iconWidth = 26;
+        var dateText = getDateText();
         var temperatureText = "--";
         var condition = -1;
         var weather = Weather.getCurrentConditions();
@@ -126,8 +128,31 @@ class DialView extends WatchUi.WatchFace {
                 condition = weather.condition;
             }
         }
-        drawWeatherIcon(dc, 292, 92, condition);
-        drawText(dc, 292, 120, smallFont, temperatureText, WHITE);
+        if (temperatureText != "--") {
+            temperatureText = temperatureText + "°";
+        }
+
+        // Measure everything so the whole line can be centred
+        var dateWidth = dc.getTextWidthInPixels(dateText, smallFont);
+        var temperatureWidth = dc.getTextWidthInPixels(temperatureText, smallFont);
+        var totalWidth = dateWidth + gap + 2 + gap + iconWidth + 6 + temperatureWidth;
+        var x = 195 - totalWidth / 2;
+
+        var leftMiddle = Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER;
+        dc.setColor(WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(x, y, smallFont, dateText, leftMiddle);
+        x = x + dateWidth + gap;
+
+        // Thin divider line
+        dc.setColor(DIM_CYAN, Graphics.COLOR_TRANSPARENT);
+        dc.fillRectangle(x, y - 10, 2, 20);
+        x = x + 2 + gap;
+
+        drawWeatherIcon(dc, x + iconWidth / 2, y - 3, condition);
+        x = x + iconWidth + 6;
+
+        dc.setColor(WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(x, y, smallFont, temperatureText, leftMiddle);
     }
 
     function drawWeatherIcon(dc, x, y, condition) {
