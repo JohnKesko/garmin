@@ -83,6 +83,7 @@ class DialView extends WatchUi.WatchFace {
     // Every other pixel row is blacked out, and the rows swap each minute,
     // so no pixel stays lit for more than one minute (protects the screen from burn-in).
     function drawSleepClock(dc) {
+        drawText(dc, 195, 128, smallFont, getDateText(), PALE);
         drawText(dc, 195, 195, timeFont, getTimeText(), DIM_CYAN);
 
         if (dc has :setAntiAlias) {
@@ -90,7 +91,7 @@ class DialView extends WatchUi.WatchFace {
         }
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(1);
-        var firstRow = 160 + System.getClockTime().min % 2;
+        var firstRow = 114 + System.getClockTime().min % 2;
         for (var y = firstRow; y < 230; y += 2) {
             dc.drawLine(40, y, 350, y);
         }
@@ -99,10 +100,15 @@ class DialView extends WatchUi.WatchFace {
     // ---------- Date ----------
 
     function drawDate(dc) {
+        drawText(dc, 195, 38, smallFont, getDateText(), WHITE);
+    }
+
+    // For example "28 Nov"
+    function getDateText() {
         var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var today = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
         var monthNumber = today.month as Number;
-        drawText(dc, 195, 38, smallFont, today.day.format("%d") + " " + months[monthNumber - 1], WHITE);
+        return today.day.format("%d") + " " + months[monthNumber - 1];
     }
 
     // ---------- Weather ----------
@@ -230,29 +236,42 @@ class DialView extends WatchUi.WatchFace {
         var y = 247;
         var battery = System.getSystemStats().battery;   // 0 to 100
 
-        // Small battery icon on the left
-        dc.setColor(WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.setPenWidth(2);
-        dc.drawRectangle(22, y - 7, 24, 14);
-        dc.fillRectangle(46, y - 3, 3, 6);
-        dc.fillRectangle(25, y - 4, (18 * battery / 100).toNumber(), 8);
-
-        // Bar with 8 segments, starting at the left edge of the clock above it
-        var clockWidth = dc.getTextWidthInPixels(getTimeText(), timeFont);
-        var left = 195 - clockWidth / 2;
-        var filled = Math.round(battery / 12.5).toNumber();
+        // Bar with 8 segments, centred under the clock.
+        // The segments are taller in the middle, so the bar looks like a bulb.
+        var heights = [8, 10, 12, 14, 14, 12, 10, 8];
+        var segmentWidth = 18;
+        var left = 195 - 86;   // the bar is 8 segments x 18 + 7 gaps x 4 = 172 pixels wide
         for (var i = 0; i < 8; i++) {
-            if (i < filled) {
-                dc.setColor(CYAN, Graphics.COLOR_TRANSPARENT);
-            } else {
-                dc.setColor(PALE, Graphics.COLOR_TRANSPARENT);
+            var x = left + i * (segmentWidth + 4);
+            var top = y - heights[i] / 2;
+
+            // Each segment is 12.5% of the battery. The last one can be partly filled.
+            var fill = (battery - i * 12.5) / 12.5;
+            if (fill < 0) {
+                fill = 0;
             }
-            dc.fillRoundedRectangle(left + i * 24, y - 6, 20, 12, 6);
+            if (fill > 1) {
+                fill = 1;
+            }
+            var fillWidth = Math.round(segmentWidth * fill).toNumber();
+
+            // Empty (pale) segment
+            if (fillWidth < segmentWidth) {
+                dc.setColor(PALE, Graphics.COLOR_TRANSPARENT);
+                dc.fillRoundedRectangle(x, top, segmentWidth, heights[i], 4);
+            }
+            // Filled (cyan) part, from the left
+            if (fillWidth > 0) {
+                dc.setClip(x, top, fillWidth, heights[i]);
+                dc.setColor(CYAN, Graphics.COLOR_TRANSPARENT);
+                dc.fillRoundedRectangle(x, top, segmentWidth, heights[i], 4);
+                dc.clearClip();
+            }
         }
 
-        // Percent on the right, its right edge kept inside the round screen
+        // Percent on the right, its right edge just inside the round screen
         dc.setColor(WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(372, y, smallFont, Math.round(battery).toNumber().format("%d") + "%",
+        dc.drawText(378, y, smallFont, Math.round(battery).toNumber().format("%d") + "%",
                     Graphics.TEXT_JUSTIFY_RIGHT | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 

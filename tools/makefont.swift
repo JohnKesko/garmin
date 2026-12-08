@@ -1,14 +1,30 @@
 // Turns a normal font file (.ttf) into a Garmin font (a .png picture of the letters + a .fnt list).
-// Also makes the small app icon.
+// Also makes the small app icon, and a preview picture to check a font.
 //
 // Usage:
-//   swift tools/makefont.swift font <font.ttf> <size in pixels> <letters> <output folder> <name> [thinner by pixels]
-//   swift tools/makefont.swift icon <font.ttf> <output.png>
+//   swift -O tools/makefont.swift font <font.ttf> <size> <letters> <output folder> <name> [thin] [cut]
+//       thin = pixels shaved off every edge, to make the letters thinner
+//       cut  = pixels taken off each side of the small cuts inside the letters, to make them narrower
+//   swift -O tools/makefont.swift icon <font.ttf> <output.png>
+//   swift -O tools/makefont.swift preview <font picture.png> <output.png>
 
 import Foundation
 import CoreGraphics
 import CoreText
 import ImageIO
+
+// The letters are drawn this many times bigger, changed, then shrunk back. Gives smooth edges.
+let detail = 4
+
+// Empty space between letters in the font picture
+let spacing = 10
+
+// A grey picture: one number per pixel, 0 = empty, 255 = full
+struct GreyPicture {
+    var width: Int
+    var height: Int
+    var pixels: [UInt8]
+}
 
 func loadFont(_ path: String, _ size: CGFloat) -> CTFont {
     let url = URL(fileURLWithPath: path) as CFURL
@@ -17,7 +33,7 @@ func loadFont(_ path: String, _ size: CGFloat) -> CTFont {
 }
 
 func makeCanvas(_ width: Int, _ height: Int) -> CGContext {
-    return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+    return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 }
@@ -29,7 +45,70 @@ func savePNG(_ canvas: CGContext, _ path: String) {
     CGImageDestinationFinalize(file)
 }
 
-func makeFont(ttf: String, size: CGFloat, letters: String, outDir: String, name: String, thin: CGFloat) {
+// Makes the shape bigger (grow = true) or smaller (grow = false) by "radius" pixels on every side.
+func changeSize(_ picture: GreyPicture, _ radius: Int, grow: Bool) -> GreyPicture {
+    if radius <= 0 {
+        return picture
+    }
+    let w = picture.width
+    let h = picture.height
+
+    // Step 1: look left and right
+    var rows = [UInt8](repeating: 0, count: w * h)
+    for y in 0..<h {
+        for x in 0..<w {
+            var value: UInt8 = grow ? 0 : 255
+            for dx in -radius...radius {
+                var neighbour: UInt8 = 0   // outside the picture counts as empty
+                if x + dx >= 0 && x + dx < w {
+                    neighbour = picture.pixels[y * w + x + dx]
+                }
+                value = grow ? max(value, neighbour) : min(value, neighbour)
+            }
+            rows[y * w + x] = value
+        }
+    }
+
+    // Step 2: look up and down
+    var result = [UInt8](repeating: 0, count: w * h)
+    for y in 0..<h {
+        for x in 0..<w {
+            var value: UInt8 = grow ? 0 : 255
+            for dy in -radius...radius {
+                var neighbour: UInt8 = 0
+                if y + dy >= 0 && y + dy < h {
+                    neighbour = rows[(y + dy) * w + x]
+                }
+                value = grow ? max(value, neighbour) : min(value, neighbour)
+            }
+            result[y * w + x] = value
+        }
+    }
+    return GreyPicture(width: w, height: h, pixels: result)
+}
+
+// Makes the letters thinner while keeping the small cuts inside them narrow:
+//   1. fill in the cuts
+//   2. make the filled letters thinner
+//   3. put the cuts back, made narrower
+func shapeLetters(_ letters: GreyPicture, fillRadius: Int, thin: Int, cut: Int) -> GreyPicture {
+    let filled = changeSize(changeSize(letters, fillRadius, grow: true), fillRadius, grow: false)
+
+    var cuts = filled
+    for i in 0..<cuts.pixels.count {
+        cuts.pixels[i] = filled.pixels[i] > letters.pixels[i] ? filled.pixels[i] - letters.pixels[i] : 0
+    }
+    let narrowCuts = changeSize(cuts, cut, grow: false)
+
+    var result = changeSize(filled, thin, grow: false)
+    for i in 0..<result.pixels.count {
+        let c = narrowCuts.pixels[i]
+        result.pixels[i] = result.pixels[i] > c ? result.pixels[i] - c : 0
+    }
+    return result
+}
+
+func makeFont(ttf: String, size: CGFloat, letters: String, outDir: String, name: String, thin: CGFloat, cut: CGFloat) {
     let font = loadFont(ttf, size)
 
     // Look up each letter in the font
@@ -66,8 +145,8 @@ func makeFont(ttf: String, size: CGFloat, letters: String, outDir: String, name:
     var cellY: [Int] = []
     var cellWidth: [Int] = []
     var shiftX: [Int] = []
-    var x = 0
-    var y = 0
+    var x = spacing
+    var y = spacing
     for i in 0..<count {
         let box = boxes[i]
         var left = 0
@@ -76,36 +155,64 @@ func makeFont(ttf: String, size: CGFloat, letters: String, outDir: String, name:
             left = Int(floor(box.minX)) - 1
             width = Int(ceil(box.maxX)) - left + 1
         }
-        if x + width > pictureWidth {
-            x = 0
-            y += lineHeight + 1
+        if x + width + spacing > pictureWidth {
+            x = spacing
+            y += lineHeight + spacing
         }
         cellX.append(x)
         cellY.append(y)
         cellWidth.append(width)
         shiftX.append(left)
-        x += width + 1
+        x += width + spacing
     }
-    let pictureHeight = y + lineHeight + 1
+    let pictureHeight = y + lineHeight + spacing
 
-    // Draw the letters in white
-    let canvas = makeCanvas(pictureWidth, pictureHeight)
-    canvas.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    // Draw the letters white on black, "detail" times bigger
+    let bigWidth = pictureWidth * detail
+    let bigHeight = pictureHeight * detail
+    let big = CGContext(data: nil, width: bigWidth, height: bigHeight, bitsPerComponent: 8, bytesPerRow: bigWidth,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+    big.setFillColor(CGColor(gray: 0, alpha: 1))
+    big.fill(CGRect(x: 0, y: 0, width: bigWidth, height: bigHeight))
+    big.setFillColor(CGColor(gray: 1, alpha: 1))
+    big.scaleBy(x: CGFloat(detail), y: CGFloat(detail))
     for i in 0..<count {
         guard let outline = CTFontCreatePathForGlyph(font, glyphs[i], nil) else { continue }
-        canvas.saveGState()
+        big.saveGState()
         // The canvas counts y from the bottom, the .fnt file counts from the top
-        canvas.translateBy(x: CGFloat(cellX[i] - shiftX[i]), y: CGFloat(pictureHeight - cellY[i] - base))
-        canvas.addPath(outline)
-        canvas.fillPath()
-        // Make the letter thinner: erase "thin" pixels along every edge
-        if thin > 0 {
-            canvas.setBlendMode(.clear)
-            canvas.setLineWidth(thin * 2)
-            canvas.addPath(outline)
-            canvas.strokePath()
+        big.translateBy(x: CGFloat(cellX[i] - shiftX[i]), y: CGFloat(pictureHeight - cellY[i] - base))
+        big.addPath(outline)
+        big.fillPath()
+        big.restoreGState()
+    }
+    let bigPixels = big.data!.bindMemory(to: UInt8.self, capacity: bigWidth * bigHeight)
+    var letterPicture = GreyPicture(width: bigWidth, height: bigHeight,
+                                    pixels: Array(UnsafeBufferPointer(start: bigPixels, count: bigWidth * bigHeight)))
+
+    // Thinner letters with narrow cuts. Gaps smaller than 5% of the font size count as cuts.
+    let fillRadius = Int((size * 0.025 * CGFloat(detail)).rounded())
+    letterPicture = shapeLetters(letterPicture, fillRadius: fillRadius,
+                                 thin: Int((thin * CGFloat(detail)).rounded()),
+                                 cut: Int((cut * CGFloat(detail)).rounded()))
+
+    // Shrink back to normal size (average each block of pixels) and save as white letters
+    let canvas = makeCanvas(pictureWidth, pictureHeight)
+    let out = canvas.data!.bindMemory(to: UInt8.self, capacity: pictureWidth * pictureHeight * 4)
+    for py in 0..<pictureHeight {
+        for px in 0..<pictureWidth {
+            var total = 0
+            for dy in 0..<detail {
+                for dx in 0..<detail {
+                    total += Int(letterPicture.pixels[(py * detail + dy) * bigWidth + px * detail + dx])
+                }
+            }
+            let value = UInt8(total / (detail * detail))
+            let i = (py * pictureWidth + px) * 4
+            out[i] = value       // red
+            out[i + 1] = value   // green
+            out[i + 2] = value   // blue
+            out[i + 3] = value   // see-through amount
         }
-        canvas.restoreGState()
     }
     savePNG(canvas, outDir + "/" + name + ".png")
 
@@ -141,14 +248,35 @@ func makeIcon(ttf: String, out: String) {
     savePNG(canvas, out)
 }
 
+// Preview: the font picture as white letters on black, 3 times bigger, so it is easy to check by eye
+func makePreview(input: String, out: String) {
+    let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: input) as CFURL, nil)!
+    let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    let zoom = 3
+    let width = min(image.width, 400) * zoom
+    let height = image.height * zoom
+    let canvas = makeCanvas(width, height)
+    canvas.setFillColor(CGColor(gray: 0, alpha: 1))
+    canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    canvas.interpolationQuality = .none
+    canvas.draw(image, in: CGRect(x: 0, y: 0, width: image.width * zoom, height: height))
+    savePNG(canvas, out)
+}
+
 let args = CommandLine.arguments
 if args[1] == "font" {
-    // Optional last value: how many pixels to shave off each edge (makes the letters thinner)
     var thin: CGFloat = 0
+    var cut: CGFloat = 0
     if args.count > 7 {
         thin = CGFloat(Double(args[7])!)
     }
-    makeFont(ttf: args[2], size: CGFloat(Double(args[3])!), letters: args[4], outDir: args[5], name: args[6], thin: thin)
+    if args.count > 8 {
+        cut = CGFloat(Double(args[8])!)
+    }
+    makeFont(ttf: args[2], size: CGFloat(Double(args[3])!), letters: args[4], outDir: args[5], name: args[6],
+             thin: thin, cut: cut)
 } else if args[1] == "icon" {
     makeIcon(ttf: args[2], out: args[3])
+} else if args[1] == "preview" {
+    makePreview(input: args[2], out: args[3])
 }
